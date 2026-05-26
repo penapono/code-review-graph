@@ -114,16 +114,26 @@ class TestGenerateHooksConfig:
         config = generate_hooks_config(Path("/repo"))
         assert "hooks" in config
 
-    def test_has_post_tool_use(self):
+    def test_has_stop_hook(self):
+        """Token-frugal design: refresh once per assistant turn on Stop,
+        not after every Edit/Write/Bash tool call."""
         config = generate_hooks_config(Path("/repo"))
-        assert "PostToolUse" in config["hooks"]
-        entry = config["hooks"]["PostToolUse"][0]
-        assert entry["matcher"] == "Edit|Write|Bash"
+        assert "Stop" in config["hooks"]
+        entry = config["hooks"]["Stop"][0]
+        # Stop fires per-turn regardless of which tool ran — no matcher needed.
+        assert entry["matcher"] == ""
         inner = entry["hooks"][0]
         assert inner["type"] == "command"
         assert "update" in inner["command"]
+        assert "--quiet" in inner["command"]
         assert inner["command"].startswith("cat >/dev/null || true; ")
         assert 0 < inner["timeout"] <= 600
+
+    def test_does_not_run_on_every_tool_use(self):
+        """Regression guard: the PostToolUse Edit|Write|Bash hook was
+        retired because it ran N times per turn. Stop replaces it."""
+        config = generate_hooks_config(Path("/repo"))
+        assert "PostToolUse" not in config["hooks"]
 
     def test_has_session_start(self):
         config = generate_hooks_config(Path("/repo"))
@@ -143,7 +153,7 @@ class TestGenerateHooksConfig:
     def test_has_only_valid_hook_types(self):
         config = generate_hooks_config(Path("/repo"))
         hook_types = set(config["hooks"].keys())
-        assert hook_types == {"PostToolUse", "SessionStart"}
+        assert hook_types == {"Stop", "SessionStart"}
 
     def test_hook_entries_use_nested_hooks_array(self):
         config = generate_hooks_config(Path("/repo"))
@@ -154,15 +164,15 @@ class TestGenerateHooksConfig:
 
     def test_repo_root_embedded_in_commands(self):
         config = generate_hooks_config(Path("/my/project"))
-        post_cmd = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        stop_cmd = config["hooks"]["Stop"][0]["hooks"][0]["command"]
         session_cmd = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        assert "/my/project" in post_cmd
+        assert "/my/project" in stop_cmd
         assert "/my/project" in session_cmd
 
     def test_quotes_repo_paths_with_spaces(self):
         config = generate_hooks_config(Path("/repo with spaces"))
-        post_cmd = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
-        assert '"' in post_cmd  # path is JSON-encoded so spaces are quoted
+        stop_cmd = config["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert '"' in stop_cmd  # path is JSON-encoded so spaces are quoted
 
     def test_entries_use_claude_code_hook_schema(self):
         """Regression guard for the Claude Code hook schema.
@@ -245,9 +255,10 @@ class TestInstallHooks:
         data = json.loads((settings_dir / "settings.json").read_text())
         assert data["customSetting"] is True
         assert "OtherHook" in data["hooks"]
-        assert "PostToolUse" in data["hooks"]
+        assert "Stop" in data["hooks"]
         assert "SessionStart" in data["hooks"]
         assert "PreCommit" not in data["hooks"]
+        assert "PostToolUse" not in data["hooks"]  # retired in the token-frugal redesign
         assert "OtherHook" in data["hooks"]  # pre-existing hooks must not be clobbered
 
     def test_creates_settings_backup(self, tmp_path):
@@ -273,16 +284,20 @@ class TestGenerateCodexHooksConfig:
         config = generate_codex_hooks_config(tmp_path)
         assert "hooks" in config
 
-    def test_has_post_tool_use(self, tmp_path):
+    def test_has_stop_hook(self, tmp_path):
         config = generate_codex_hooks_config(tmp_path)
-        assert "PostToolUse" in config["hooks"]
-        entry = config["hooks"]["PostToolUse"][0]
-        assert entry["matcher"] == "Write|Edit|Bash"
+        assert "Stop" in config["hooks"]
+        entry = config["hooks"]["Stop"][0]
+        assert entry["matcher"] == ""
         inner = entry["hooks"][0]
         assert inner["type"] == "command"
         assert "update" in inner["command"]
+        assert "--quiet" in inner["command"]
         assert inner["command"].startswith("cat >/dev/null || true; ")
-        assert inner["statusMessage"] == "Updating code-review-graph"
+
+    def test_does_not_run_on_every_tool_use(self, tmp_path):
+        config = generate_codex_hooks_config(tmp_path)
+        assert "PostToolUse" not in config["hooks"]
 
     def test_has_session_start(self, tmp_path):
         config = generate_codex_hooks_config(tmp_path)
@@ -293,12 +308,10 @@ class TestGenerateCodexHooksConfig:
         assert inner["type"] == "command"
         assert "status" in inner["command"]
         assert inner["command"].startswith("cat >/dev/null || true; ")
-        assert inner["statusMessage"] == "Checking code-review-graph status"
 
-
-    def test_post_tool_use_command_handles_large_stdin_payload(self, tmp_path):
+    def test_stop_command_handles_large_stdin_payload(self, tmp_path):
         config = generate_codex_hooks_config(tmp_path)
-        cmd = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        cmd = config["hooks"]["Stop"][0]["hooks"][0]["command"]
 
         payload = ("x" * 1024 + "\n") * 20000
         proc = subprocess.Popen(
@@ -325,11 +338,11 @@ class TestGenerateCodexHooksConfig:
 
     def test_commands_do_not_pin_a_specific_repo_path(self, tmp_path):
         config = generate_codex_hooks_config(tmp_path / "repo with spaces")
-        post_cmd = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        stop_cmd = config["hooks"]["Stop"][0]["hooks"][0]["command"]
         session_cmd = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        assert "--repo" not in post_cmd
+        assert "--repo" not in stop_cmd
         assert "--repo" not in session_cmd
-        assert "code-review-graph update --skip-flows" in post_cmd
+        assert "code-review-graph update --skip-flows" in stop_cmd
         assert "code-review-graph status" in session_cmd
 
 
@@ -341,7 +354,7 @@ class TestInstallCodexHooks:
         assert hooks_path.exists()
         data = json.loads(hooks_path.read_text())
         assert "hooks" in data
-        assert "PostToolUse" in data["hooks"]
+        assert "Stop" in data["hooks"]
         assert "SessionStart" in data["hooks"]
 
     def test_merges_with_existing(self, tmp_path, monkeypatch):
@@ -351,7 +364,7 @@ class TestInstallCodexHooks:
         existing = {
             "customSetting": True,
             "hooks": {
-                "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
+                "PreToolUse": [{"hooks": [{"type": "command", "command": "echo pre"}]}],
             },
         }
         (codex_dir / "hooks.json").write_text(json.dumps(existing), encoding="utf-8")
@@ -360,8 +373,8 @@ class TestInstallCodexHooks:
 
         data = json.loads((codex_dir / "hooks.json").read_text())
         assert data["customSetting"] is True
+        assert "PreToolUse" in data["hooks"]
         assert "Stop" in data["hooks"]
-        assert "PostToolUse" in data["hooks"]
         assert "SessionStart" in data["hooks"]
 
     def test_creates_hooks_backup(self, tmp_path, monkeypatch):
@@ -385,7 +398,7 @@ class TestInstallCodexHooks:
         install_codex_hooks(repo_root)
         install_codex_hooks(repo_root)
         data = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
-        assert len(data["hooks"]["PostToolUse"]) == 1
+        assert len(data["hooks"]["Stop"]) == 1
         assert len(data["hooks"]["SessionStart"]) == 1
 
     def test_install_qoder_hooks(self, tmp_path):
@@ -394,7 +407,7 @@ class TestInstallCodexHooks:
         assert settings_path.exists()
         data = json.loads(settings_path.read_text())
         assert "hooks" in data
-        assert "PostToolUse" in data["hooks"]
+        assert "Stop" in data["hooks"]
         assert "SessionStart" in data["hooks"]
 
     def test_install_qoder_hooks_merges_existing(self, tmp_path):

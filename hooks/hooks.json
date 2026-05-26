@@ -5,29 +5,20 @@
       "hooks": [
         {
           "type": "command",
-          "command": "code-review-graph status",
-          "timeout": 10
+          "command": "code-review-graph status >/dev/null 2>&1 || true",
+          "timeout": 5
         }
       ]
     }
   ],
-  "PostToolUse": [
+  "Stop": [
     {
-      "matcher": "EnterWorktree",
+      "matcher": "",
       "hooks": [
         {
           "type": "command",
-          "command": "code-review-graph build >/dev/null 2>&1 &"
-        }
-      ]
-    },
-    {
-      "matcher": "Write|Edit|Bash",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "code-review-graph update --skip-flows",
-          "timeout": 30
+          "command": "code-review-graph update --skip-flows --quiet >/dev/null 2>&1 || true",
+          "timeout": 20
         }
       ]
     }

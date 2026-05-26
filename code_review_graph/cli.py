@@ -253,19 +253,19 @@ def _handle_init(args: argparse.Namespace) -> None:
         install_qoder_skills,
     )
 
+    # Collect what got installed so we can print a single tight summary at the
+    # end instead of a noisy per-platform line per write.
+    installed: list[str] = []
+    install_git = getattr(args, "install_git_hook", False)
+
     if not skip_skills:
-        # Claude Code skills are only relevant for Claude (or full install).
         if target in ("claude", "all"):
-            skills_dir = generate_skills(repo_root)
-            print(f"Generated Claude Code skills in {skills_dir}")
-
-        # Gemini CLI skills are workspace-scoped under .gemini/.
+            generate_skills(repo_root)
+            installed.append("claude skills")
         if target in ("gemini-cli", "all"):
-            gemini_skills_dir = install_gemini_cli_skills(repo_root)
-            print(f"Installed Gemini CLI skills in {gemini_skills_dir}")
+            install_gemini_cli_skills(repo_root)
+            installed.append("gemini skills")
 
-    # Confirm before writing instruction files (#173). --yes skips the
-    # prompt; --no-instructions skips the whole block.
     if not skip_instructions and instr_targets:
         if auto_yes or _confirm_yes_no(
             "Inject graph instructions into the files above?",
@@ -274,64 +274,58 @@ def _handle_init(args: argparse.Namespace) -> None:
             if target in ("claude", "all"):
                 inject_claude_md(repo_root)
             inject_platform_instructions(repo_root, target=target)
-            # Use the precomputed instr_targets list for the confirmation
-            # message; we don't need the fresh return value from
-            # inject_platform_instructions here.
-            names = [t.split(" ")[0] for t in instr_targets]
-            print(f"Injected graph instructions into: {', '.join(names)}")
+            installed.append(
+                f"instructions ({len(instr_targets)} file(s))"
+            )
         else:
-            print("Skipped instruction injection (user declined).")
+            installed.append("instructions: skipped")
     elif skip_instructions:
-        print("Skipped instruction injection (--no-instructions).")
+        installed.append("instructions: skipped")
 
-
-    # Install Qoder skills (global user-level skills directory)
     if not skip_skills and target in ("qoder", "all"):
-        qoder_skills_dir = install_qoder_skills(repo_root)
-        if qoder_skills_dir:
-            print(f"Installed Qoder skills to {qoder_skills_dir}")
+        if install_qoder_skills(repo_root):
+            installed.append("qoder skills")
+
     if not skip_hooks and target in ("codex", "all"):
-        hooks_path = install_codex_hooks(repo_root)
-        print(f"Installed Codex hooks in {hooks_path}")
-        git_hook = install_git_hook(repo_root)
-        if git_hook:
-            print(f"Installed git pre-commit hook in {git_hook}")
+        install_codex_hooks(repo_root)
+        installed.append("codex hooks")
     if not skip_hooks and target in ("claude", "qoder", "all"):
         platforms_to_install = [target] if target != "all" else ["claude", "qoder"]
         for plat in platforms_to_install:
             install_hooks(repo_root, platform=plat)
-            print(f"Installed hooks in {repo_root / f'.{plat}' / 'settings.json'}")
-        git_hook = install_git_hook(repo_root)
-        if git_hook:
-            print(f"Installed git pre-commit hook in {git_hook}")
+        installed.append(f"{'/'.join(platforms_to_install)} hooks")
 
-    # Cursor hooks (user-level, only if ~/.cursor exists — matching MCP detect)
+    # Git pre-commit hook is now opt-in (--install-git-hook). It runs
+    # `update` + `detect-changes --brief` before every commit, which is
+    # noisy and slow for routine commits.
+    if not skip_hooks and install_git:
+        if install_git_hook(repo_root) is not None:
+            installed.append("git pre-commit hook")
+
     if not skip_hooks and target in ("all", "cursor") and PLATFORMS["cursor"]["detect"]():
         try:
-            hooks_path = install_cursor_hooks()
-            print(f"Installed Cursor hooks in {hooks_path}")
+            install_cursor_hooks()
+            installed.append("cursor hooks")
         except Exception as exc:
             logger.warning("Could not install Cursor hooks: %s", exc)
 
     if not skip_hooks and target in ("gemini-cli", "all"):
         try:
-            gemini_settings = install_gemini_cli_hooks(repo_root)
-            print(f"Installed Gemini CLI hooks in {gemini_settings}")
+            install_gemini_cli_hooks(repo_root)
+            installed.append("gemini hooks")
         except Exception as exc:
             logger.warning("Could not install Gemini CLI hooks: %s", exc)
 
-    # OpenCode plugin (user-level, gated by same detect() as MCP config)
     if not skip_hooks and target in ("all", "opencode") and PLATFORMS["opencode"]["detect"]():
         try:
-            plugin_path = install_opencode_plugin()
-            print(f"Installed OpenCode plugin in {plugin_path}")
+            install_opencode_plugin()
+            installed.append("opencode plugin")
         except Exception as exc:
             logger.warning("Could not install OpenCode plugin: %s", exc)
 
-    print()
-    print("Next steps:")
-    print("  1. code-review-graph build    # build the knowledge graph")
-    print("  2. Restart your AI coding tool to pick up the new config")
+    if installed:
+        print(f"Installed: {', '.join(installed)}")
+    print("Next: `code-review-graph build` to build the graph, then restart your editor.")
 
 
 def _handle_data_dir_option(args, repo_root: Path) -> None:
@@ -386,6 +380,12 @@ def main() -> None:
         action="store_true",
         help="Auto-confirm instruction injection without an interactive prompt",
     )
+    install_cmd.add_argument(
+        "--install-git-hook",
+        action="store_true",
+        help="Also install a .git/hooks/pre-commit hook that runs update + "
+             "detect-changes before each commit (opt-in; slows routine commits)",
+    )
     # Legacy flags (kept for backwards compat, now no-ops since all is default)
     install_cmd.add_argument("--skills", action="store_true", help=argparse.SUPPRESS)
     install_cmd.add_argument("--hooks", action="store_true", help=argparse.SUPPRESS)
@@ -426,6 +426,12 @@ def main() -> None:
         "--yes",
         action="store_true",
         help="Auto-confirm instruction injection without an interactive prompt",
+    )
+    init_cmd.add_argument(
+        "--install-git-hook",
+        action="store_true",
+        help="Also install a .git/hooks/pre-commit hook that runs update + "
+             "detect-changes before each commit (opt-in; slows routine commits)",
     )
     init_cmd.add_argument("--skills", action="store_true", help=argparse.SUPPRESS)
     init_cmd.add_argument("--hooks", action="store_true", help=argparse.SUPPRESS)
@@ -493,6 +499,12 @@ def main() -> None:
         default=None,
         help="External directory to store graph database (useful for network shares)"
     )
+    update_cmd.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress the 'Incremental: N files updated…' summary line. "
+             "Use in hooks to keep transcripts token-clean.",
+    )
 
     # postprocess
     pp_cmd = sub.add_parser(
@@ -549,6 +561,12 @@ def main() -> None:
         "--data-dir",
         default=None,
         help="External directory to store graph database (useful for network shares)"
+    )
+    status_cmd.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress the multi-line stats block; emit nothing on success. "
+             "Use in hooks to keep transcripts token-clean.",
     )
 
     # visualize
@@ -1013,11 +1031,12 @@ def main() -> None:
             updated = result.get("files_updated", 0)
             nodes = result.get("total_nodes", 0)
             edges = result.get("total_edges", 0)
-            print(
-                f"Incremental: {updated} files updated, "
-                f"{nodes} nodes, {edges} edges"
-                f" (postprocess={pp})"
-            )
+            if not getattr(args, "quiet", False):
+                print(
+                    f"Incremental: {updated} files updated, "
+                    f"{nodes} nodes, {edges} edges"
+                    f" (postprocess={pp})"
+                )
 
             # --brief: append a one-line change-impact summary with the same
             # estimated context-savings approximation that detect-changes uses.
@@ -1074,36 +1093,38 @@ def main() -> None:
                         print(panel)
 
         elif args.command == "status":
-            stats = store.get_stats()
-            print(f"Nodes: {stats.total_nodes}")
-            print(f"Edges: {stats.total_edges}")
-            print(f"Files: {stats.files_count}")
-            print(f"Languages: {', '.join(stats.languages)}")
-            print(f"Last updated: {stats.last_updated or 'never'}")
-            # Show branch info and warn if stale
-            stored_branch = store.get_metadata("git_branch")
-            stored_sha = store.get_metadata("git_head_sha")
-            if stored_branch:
-                print(f"Built on branch: {stored_branch}")
-            if stored_sha:
-                print(f"Built at commit: {stored_sha[:12]}")
-            from .incremental import _git_branch_info, detect_vcs
-            vcs = detect_vcs(repo_root)
-            if vcs == "git":
-                current_branch, current_sha = _git_branch_info(repo_root)
-                if stored_branch and current_branch and stored_branch != current_branch:
-                    print(
-                        f"WARNING: Graph was built on '{stored_branch}' "
-                        f"but you are now on '{current_branch}'. "
-                        f"Run 'code-review-graph build' to rebuild."
-                    )
-            elif vcs == "svn":
-                stored_rev = store.get_metadata("svn_revision")
-                stored_svn_branch = store.get_metadata("svn_branch")
-                if stored_svn_branch:
-                    print(f"SVN branch: {stored_svn_branch}")
-                if stored_rev:
-                    print(f"SVN revision at build: {stored_rev}")
+            # Quiet mode: skip all output. Just open the store (already done
+            # above) so the exit code reflects whether the graph is reachable.
+            if not getattr(args, "quiet", False):
+                stats = store.get_stats()
+                print(f"Nodes: {stats.total_nodes}")
+                print(f"Edges: {stats.total_edges}")
+                print(f"Files: {stats.files_count}")
+                print(f"Languages: {', '.join(stats.languages)}")
+                print(f"Last updated: {stats.last_updated or 'never'}")
+                stored_branch = store.get_metadata("git_branch")
+                stored_sha = store.get_metadata("git_head_sha")
+                if stored_branch:
+                    print(f"Built on branch: {stored_branch}")
+                if stored_sha:
+                    print(f"Built at commit: {stored_sha[:12]}")
+                from .incremental import _git_branch_info, detect_vcs
+                vcs = detect_vcs(repo_root)
+                if vcs == "git":
+                    current_branch, _current_sha = _git_branch_info(repo_root)
+                    if stored_branch and current_branch and stored_branch != current_branch:
+                        print(
+                            f"WARNING: Graph was built on '{stored_branch}' "
+                            f"but you are now on '{current_branch}'. "
+                            f"Run 'code-review-graph build' to rebuild."
+                        )
+                elif vcs == "svn":
+                    stored_rev = store.get_metadata("svn_revision")
+                    stored_svn_branch = store.get_metadata("svn_branch")
+                    if stored_svn_branch:
+                        print(f"SVN branch: {stored_svn_branch}")
+                    if stored_rev:
+                        print(f"SVN revision at build: {stored_rev}")
 
         elif args.command == "watch":
             from .postprocessing import run_post_processing

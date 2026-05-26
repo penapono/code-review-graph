@@ -546,27 +546,27 @@ def generate_skills(repo_root: Path, skills_dir: Path | None = None) -> Path:
 def generate_hooks_config(repo_root: Path) -> dict[str, Any]:
     """Generate Claude Code hooks configuration.
 
-    Hooks use the v1.x+ schema: each entry needs a ``matcher`` and a nested
-    ``hooks`` array. Timeouts are in seconds. ``PreCommit`` is not a valid
-    Claude Code event — pre-commit checks are handled by ``install_git_hook``.
+    Token-frugal design: the graph refreshes once per assistant turn via the
+    ``Stop`` event (silent, ``--quiet`` flag) instead of after every
+    Edit/Write/Bash tool call. SessionStart prints nothing on success.
     """
     repo_arg = json.dumps(repo_root.resolve().as_posix())
     return {
         "hooks": {
-            "PostToolUse": [
+            "Stop": [
                 {
-                    "matcher": "Edit|Write|Bash",
+                    "matcher": "",
                     "hooks": [
                         {
                             "type": "command",
                             "command": (
                                 "cat >/dev/null || true; "
                                 "git rev-parse --git-dir >/dev/null 2>&1"
-                                f" && code-review-graph update --skip-flows"
-                                f" --repo {repo_arg}"
+                                f" && code-review-graph update --skip-flows --quiet"
+                                f" --repo {repo_arg} >/dev/null 2>&1"
                                 " || true"
                             ),
-                            "timeout": 30,
+                            "timeout": 20,
                         },
                     ],
                 },
@@ -581,9 +581,9 @@ def generate_hooks_config(repo_root: Path) -> dict[str, Any]:
                                 "cat >/dev/null || true; "
                                 "git rev-parse --git-dir >/dev/null 2>&1"
                                 f" && code-review-graph status --repo {repo_arg}"
-                                " || echo 'Not a git repo, skipping'"
+                                " >/dev/null 2>&1 || true"
                             ),
-                            "timeout": 10,
+                            "timeout": 5,
                         },
                     ],
                 },
@@ -593,23 +593,26 @@ def generate_hooks_config(repo_root: Path) -> dict[str, Any]:
 
 
 def generate_codex_hooks_config(repo_root: Path) -> dict[str, Any]:
-    """Generate native Codex hooks configuration for ~/.codex/hooks.json."""
+    """Generate native Codex hooks configuration for ~/.codex/hooks.json.
+
+    Same token-frugal design as the Claude hooks: a single ``Stop``-style
+    refresh per turn, no per-tool-call updates.
+    """
     return {
         "hooks": {
-            "PostToolUse": [
+            "Stop": [
                 {
-                    "matcher": "Write|Edit|Bash",
+                    "matcher": "",
                     "hooks": [
                         {
                             "type": "command",
                             "command": (
                                 "cat >/dev/null || true; "
                                 "git rev-parse --git-dir >/dev/null 2>&1"
-                                " && code-review-graph update --skip-flows"
-                                " || true"
+                                " && code-review-graph update --skip-flows --quiet"
+                                " >/dev/null 2>&1 || true"
                             ),
-                            "timeout": 30,
-                            "statusMessage": "Updating code-review-graph",
+                            "timeout": 20,
                         },
                     ],
                 },
@@ -623,11 +626,10 @@ def generate_codex_hooks_config(repo_root: Path) -> dict[str, Any]:
                             "command": (
                                 "cat >/dev/null || true; "
                                 "git rev-parse --git-dir >/dev/null 2>&1"
-                                " && code-review-graph status"
-                                " || echo 'Not a git repo, skipping'"
+                                " && code-review-graph status >/dev/null 2>&1"
+                                " || true"
                             ),
-                            "timeout": 10,
-                            "statusMessage": "Checking code-review-graph status",
+                            "timeout": 5,
                         },
                     ],
                 },
@@ -787,45 +789,14 @@ _CLAUDE_MD_SECTION_MARKER = "<!-- code-review-graph MCP tools -->"
 _CLAUDE_MD_SECTION = f"""{_CLAUDE_MD_SECTION_MARKER}
 ## MCP Tools: code-review-graph
 
-**IMPORTANT: This project has a knowledge graph. ALWAYS use the
-code-review-graph MCP tools BEFORE using Grep/Glob/Read to explore
-the codebase.** The graph is faster, cheaper (fewer tokens), and gives
-you structural context (callers, dependents, test coverage) that file
-scanning cannot.
-
-### When to use graph tools FIRST
-
-- **Exploring code**: `semantic_search_nodes` or `query_graph` instead of Grep
-- **Understanding impact**: `get_impact_radius` instead of manually tracing imports
-- **Code review**: `detect_changes` + `get_review_context` instead of reading entire files
-- **Finding relationships**: `query_graph` with callers_of/callees_of/imports_of/tests_for
-- **Architecture questions**: `get_architecture_overview` + `list_communities`
-
-Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
-
-### Key Tools
-
-| Tool | Use when |
-| ------ | ---------- |
-| `detect_changes` | Reviewing code changes — gives risk-scored analysis |
-| `get_review_context` | Need source snippets for review — token-efficient |
-| `get_impact_radius` | Understanding blast radius of a change |
-| `get_affected_flows` | Finding which execution paths are impacted |
-| `query_graph` | Tracing callers, callees, imports, tests, dependencies |
-| `semantic_search_nodes` | Finding functions/classes by name or keyword |
-| `get_architecture_overview` | Understanding high-level codebase structure |
-| `refactor_tool` | Planning renames, finding dead code |
-
-### Workflow
-
-1. The graph auto-updates on file changes (via hooks).
-2. Use `detect_changes` for code review.
-3. Use `get_affected_flows` to understand impact.
-4. Use `query_graph` pattern=\"tests_for\" to check coverage.
+This repo ships a knowledge graph. Prefer the `code-review-graph` MCP tools
+over Grep/Glob/Read for code exploration, impact analysis, and review —
+they return structural context (callers, dependents, tests) at a fraction
+of the tokens. Start with `get_minimal_context`; fall back to file tools
+only when the graph does not cover what you need.
 """
 
-# Copilot-specific instruction file content: uses VS Code tool references and
-# includes YAML front matter so Copilot Chat applies it across the workspace.
+# Copilot-specific instruction file: same short body, kept under YAML front matter.
 _COPILOT_SECTION = f"""---
 applyTo: '**'
 description: >-
@@ -836,42 +807,9 @@ description: >-
 {_CLAUDE_MD_SECTION_MARKER}
 ## MCP Tools: code-review-graph
 
-**IMPORTANT: This project has a knowledge graph. ALWAYS use the
-code-review-graph MCP tools BEFORE using file/search tools to
-explore the codebase.** The graph is faster, cheaper (fewer
-tokens), and gives you structural context (callers, dependents,
-test coverage) that file scanning cannot.
-
-### When to use graph tools FIRST
-
-- **Exploring code**: `semantic_search_nodes` or `query_graph`
-- **Understanding impact**: `get_impact_radius`
-- **Code review**: `detect_changes` + `get_review_context`
-- **Finding relationships**: `query_graph` callers_of/callees_of
-- **Architecture questions**: `get_architecture_overview`
-
-Fall back to file/search tools **only** when the graph doesn't
-cover what you need.
-
-### Key Tools
-
-| Tool | Use when |
-| ------ | ---------- |
-| `detect_changes` | Risk-scored change analysis |
-| `get_review_context` | Token-efficient source snippets |
-| `get_impact_radius` | Blast radius of a change |
-| `get_affected_flows` | Impacted execution paths |
-| `query_graph` | Trace callers, callees, imports, tests |
-| `semantic_search_nodes` | Find functions/classes by keyword |
-| `get_architecture_overview` | High-level structure |
-| `refactor_tool` | Rename planning, dead code |
-
-### Workflow
-
-1. The graph auto-updates on file changes (via hooks).
-2. Use `detect_changes` for code review.
-3. Use `get_affected_flows` to understand impact.
-4. Use `query_graph` pattern=\"tests_for\" to check coverage.
+Prefer the `code-review-graph` MCP tools over file/search tools for code
+exploration, impact analysis, and review. Start with `get_minimal_context`;
+fall back to file tools only when the graph does not cover what you need.
 """
 
 # Maps instruction file path → (marker, section) for files that need content
